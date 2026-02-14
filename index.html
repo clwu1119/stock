@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>My Stock Pro | 投資決策終端</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root { 
+            --up: #d63031; --down: #27ae60; --bg: #f1f2f6; 
+            --primary: #2d3436; --secondary: #636e72;
+            --accent-long: #6c5ce7; --accent-short: #e17055;
+            --glass: rgba(255, 255, 255, 0.95);
+            --border: rgba(0, 0, 0, 0.1);
+        }
+
+        body { 
+            font-family: "PingFang TC", "Microsoft JhengHei", sans-serif;
+            background: linear-gradient(135deg, #f1f2f6 0%, #dfe4ea 100%);
+            color: var(--primary); margin: 0; padding: 20px; line-height: 1.5;
+            height: 100vh; display: flex; flex-direction: column; box-sizing: border-box;
+        }
+
+        .header-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 20px; flex-shrink: 0; }
+        .stat-card { 
+            background: var(--glass); padding: 15px; border-radius: 12px; border: 1px solid var(--border);
+            text-align: center; box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+        }
+        .stat-card b { font-size: 20px; display: block; margin-top: 5px; }
+
+        .main-grid { display: flex; gap: 20px; flex-grow: 1; overflow: hidden; }
+        .left-panel { flex: 1; display: flex; flex-direction: column; gap: 15px; overflow: hidden; }
+        .right-panel { width: 380px; display: flex; flex-direction: column; gap: 15px; flex-shrink: 0; overflow-y: auto; padding-right: 5px; }
+
+        .card { 
+            background: var(--glass); border-radius: 16px; border: 1px solid var(--border);
+            padding: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.03);
+        }
+
+        .table-container { flex-grow: 1; overflow-y: auto; background: white; border-radius: 12px; border: 1px solid var(--border); }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th { background: #f8f9fa; padding: 12px; text-align: left; position: sticky; top: 0; z-index: 10; border-bottom: 2px solid #eee; }
+        td { padding: 12px; border-bottom: 1px solid #eee; }
+
+        .tab-bar { display: flex; gap: 10px; margin-bottom: 5px; }
+        .tab { padding: 8px 20px; border-radius: 8px; border: 1px solid #ddd; background: #fff; cursor: pointer; font-weight: 600; }
+        .tab.active-long { background: var(--accent-long); color: #fff; border-color: var(--accent-long); }
+        .tab.active-short { background: var(--accent-short); color: #fff; border-color: var(--accent-short); }
+
+        .btn-l { background: var(--accent-long); color: white; border: none; padding: 5px 12px; border-radius: 4px; cursor: pointer; }
+        .btn-s { background: var(--accent-short); color: white; border: none; padding: 5px 12px; border-radius: 4px; cursor: pointer; }
+
+        .item-row { padding: 12px; border: 1px solid #eee; border-radius: 10px; background: #fff; margin-bottom: 10px; }
+
+        #modalOverlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 100; }
+        #chartModal { display: none; position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 95vw; height: 90vh; background: white; z-index: 101; padding: 25px; border-radius: 20px; overflow-y: auto; }
+        .input-box { padding: 6px; border: 1px solid #ddd; border-radius: 6px; width: 90px; text-align: center; }
+    </style>
+</head>
+<body>
+
+<div class="header-stats">
+    <div class="stat-card"><span>總成本</span><b id="totalCost">0</b></div>
+    <div class="stat-card"><span>總市值</span><b id="totalMarket">0</b></div>
+    <div class="stat-card"><span>未實現報酬</span><b id="totalProfit">0</b></div>
+    <div class="stat-card"><span>報酬率</span><b id="totalRate">0%</b></div>
+</div>
+
+<div class="main-grid">
+    <div class="left-panel">
+        <div class="card" style="padding: 15px;">
+            <b style="font-size:14px;">📁 匯入券商 CSV (覆蓋全量)：</b>
+            <input type="file" onchange="processCSV(event)" style="margin-top:8px; display:block;">
+        </div>
+        <div class="tab-bar">
+            <button id="tabLong" class="tab active-long" onclick="switchAcc('長線', this)">長線持股</button>
+            <button id="tabShort" class="tab" onclick="switchAcc('短線', this)">短線持股</button>
+        </div>
+        <div class="table-container">
+            <table>
+                <thead><tr><th>商品名稱 (代碼)</th><th>股數</th><th>市值</th><th>成本</th><th>損益</th><th>操作</th></tr></thead>
+                <tbody id="stockTableBody"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="right-panel">
+        <div class="card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">🔭 觀察名單查詢</h3>
+            <div style="display:flex; gap:8px;">
+                <input type="text" id="watchSearch" class="input-box" style="flex:1;" placeholder="代號(例: 2330)">
+                <button class="btn-l" onclick="addWatch()">加入</button>
+            </div>
+            <div id="watchlistContent" style="margin-top:10px; max-height:150px; overflow-y:auto;"></div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0; font-size:15px;">🔥 股災壓力測試</h3>
+            <div style="margin-top:10px; display:flex; gap:10px; align-items:center;">
+                <input type="number" id="stressPercent" class="input-box" value="20"> %
+                <button class="btn-l" style="background:var(--primary);" onclick="runGlobalStress()">計算</button>
+            </div>
+            <div id="stressResult" style="margin-top:10px; font-size:13px; display:none;">
+                <div style="color:var(--secondary);">預計剩餘價值：<b id="resVal">0</b></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0 0 10px 0; font-size:15px; color:var(--accent-long);">📥 CSV 待分類明細</h3>
+            <div id="pendingZone" style="max-height:300px; overflow-y:auto;">
+                <p style="color:#999; font-size:12px;">請匯入 CSV 檔案...</p>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3 style="margin:0 0 10px 0; font-size:15px;">📊 資產權重</h3>
+            <div style="height: 200px;"><canvas id="mainPieChart"></canvas></div>
+        </div>
+    </div>
+</div>
+
+<div id="modalOverlay" onclick="closeModal()"></div>
+<div id="chartModal">
+    <div style="display:flex; justify-content:space-between; align-items:start;">
+        <div>
+            <h2 id="mTitle" style="margin:0;">戰略分析</h2>
+            <div id="timeTabBar" style="margin-top:10px; display:flex; gap:5px;">
+                <button class="tab" onclick="updateRange('1m', this)">1M</button>
+                <button class="tab" onclick="updateRange('3m', this)">3M</button>
+                <button class="tab" onclick="updateRange('6m', this)">6M</button>
+                <button class="tab" onclick="updateRange('1y', this)">1Y</button>
+                <button class="tab" onclick="updateRange('3y', this)">3Y</button>
+                <button class="tab active-long" onclick="updateRange('5y', this)">5Y</button>
+            </div>
+        </div>
+        <button onclick="closeModal()" style="border:none; background:none; font-size:32px; cursor:pointer;">✕</button>
+    </div>
+    <div class="info-grid" style="display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin:15px 0;">
+        <div style="background:#f8f9fa; padding:10px; border-radius:8px; text-align:center;"><span>最新收盤</span><b id="livePrice" style="display:block;">--</b></div>
+        <div style="background:#f8f9fa; padding:10px; border-radius:8px; text-align:center;"><span>漲跌幅</span><b id="liveChange" style="display:block;">--</b></div>
+        <div style="background:#f8f9fa; padding:10px; border-radius:8px; text-align:center;"><span>殖利率</span><b id="liveYield" style="display:block;">--</b></div>
+        <div style="background:#f8f9fa; padding:10px; border-radius:8px; text-align:center;"><span>區間平均</span><b id="rAvg" style="display:block;">--</b></div>
+    </div>
+    <div class="card" style="border:1px dashed var(--accent-long); background:rgba(108, 92, 231, 0.05); padding:15px;">
+        <div style="display:flex; gap:25px; align-items:center; font-size:13px;">
+            <div>📍 模擬買進：<input type="number" id="simPrice" class="input-box" oninput="runSim()"> <span id="simReturn" style="font-weight:bold;"></span></div>
+            <div>📉 災後估算：<input type="number" id="simDrop" class="input-box" value="20" oninput="runSim()"> % <span id="crashPrice" style="color:var(--up); font-weight:bold;"></span></div>
+        </div>
+    </div>
+    <div style="height: 450px;"><canvas id="mChart"></canvas></div>
+</div>
+
+<script>
+    const API_TOKEN = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJkYXRlIjoiMjAyNi0wMi0xNCAyMzowNTowMyIsInVzZXJfaWQiOiJqYXJlZCIsImVtYWlsIjoiemhlbmdsb25nd3VAZ21haWwuY29tIiwiaXAiOiIyNy41Mi45OS4yMjEifQ.GSnjbt3bzk_73WtNDq8pYmUQQMMgBufe_84q3J6PDMo";
+    let currentAcc = '長線';
+    let allData = JSON.parse(localStorage.getItem('myStocksV22_Final')) || { '長線': [], '短線': [], '觀察': [] };
+    let mChart = null, mainPieChart = null, curStockId = null, fullHistory = [], curDivValue = 0;
+
+    function processCSV(event) {
+        const file = event.target.files[0];
+        if(!file) return;
+        const reader = new FileReader();
+        reader.readAsText(file, 'big5');
+        reader.onload = function(e) {
+            const lines = e.target.result.split(/\r?\n/).map(l => {
+                const regex = /(".*?"|[^",\s]+)(?=\s*,|\s*$)/g;
+                return (l.match(regex) || []).map(v => v.replace(/["]/g, '').trim());
+            });
+            const clean = (v) => v ? v.replace(/[",]/g, '') : "0";
+            if(lines[2]) {
+                document.getElementById('totalCost').innerText = lines[2][1];
+                document.getElementById('totalMarket').innerText = lines[2][7];
+                document.getElementById('totalProfit').innerText = lines[2][3];
+                document.getElementById('totalRate').innerText = lines[2][9];
+            }
+            allData['長線'] = []; allData['短線'] = [];
+            const pZone = document.getElementById('pendingZone');
+            pZone.innerHTML = '';
+            for (let i = 3; i < lines.length; i++) {
+                const row = lines[i];
+                if (row.length < 10 || !row[1] || row[1] === '股號') continue;
+                const s = { name: row[0], id: row[1], qty: clean(row[3]), price: clean(row[5]), marketVal: clean(row[6]), costPrice: clean(row[7]), profit: clean(row[9]) };
+                const div = document.createElement('div');
+                div.className = 'item-row';
+                div.innerHTML = `<b>${s.name} (${s.id})</b><div style="margin-top:8px; display:flex; gap:5px;">
+                    <button class="btn-l" onclick='assign("長線", ${JSON.stringify(s)}, this)'>進長線</button>
+                    <button class="btn-s" onclick='assign("短線", ${JSON.stringify(s)}, this)'>進短線</button></div>`;
+                pZone.appendChild(div);
+            }
+            renderUI();
+        };
+    }
+
+    function assign(acc, obj, btn) {
+        allData[acc].push(obj);
+        localStorage.setItem('myStocksV22_Final', JSON.stringify(allData));
+        btn.closest('.item-row').remove();
+        renderUI();
+    }
+
+    function renderUI() {
+        const tbody = document.getElementById('stockTableBody');
+        tbody.innerHTML = '';
+        let pieLabels = [], pieValues = [];
+        allData[currentAcc].forEach((s, idx) => {
+            const mV = parseFloat(s.marketVal) || 0;
+            pieLabels.push(s.name); pieValues.push(mV);
+            tbody.innerHTML += `<tr>
+                <td onclick="openM('${s.id}','${s.name}')" style="cursor:pointer; font-weight:700; color:var(--accent-long);">${s.name} (${s.id})</td>
+                <td>${parseInt(s.qty).toLocaleString()}</td><td>${mV.toLocaleString()}</td><td>${s.costPrice}</td>
+                <td style="color:${parseFloat(s.profit)>=0?'var(--up)':'var(--down)'}">${s.profit}</td>
+                <td><button onclick="editFull('${currentAcc}', ${idx})" style="border:none; background:#eee; padding:3px 8px; border-radius:4px; cursor:pointer;">修改</button></td>
+            </tr>`;
+        });
+        renderMainPieChart(pieLabels, pieValues);
+    }
+
+    function renderMainPieChart(labels, values) {
+        const ctx = document.getElementById('mainPieChart').getContext('2d');
+        if(mainPieChart) mainPieChart.destroy();
+        if(labels.length === 0) return;
+        mainPieChart = new Chart(ctx, {
+            type: 'doughnut',
+            data: { labels: labels, datasets: [{ data: values, backgroundColor: ['#6c5ce7','#a29bfe','#57606f','#2f3542','#74b9ff'], borderWidth: 0 }] },
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        });
+    }
+
+    async function addWatch() {
+        const id = document.getElementById('watchSearch').value.trim();
+        if(!id || allData['觀察'].some(s => s.id === id)) return;
+        
+        try {
+            const resp = await fetch(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockInfo&data_id=${id}&token=${API_TOKEN}`);
+            const json = await resp.json();
+            const name = json.data.length > 0 ? json.data[0].stock_name : id;
+            allData['觀察'].push({ id: id, name: name });
+            localStorage.setItem('myStocksV22_Final', JSON.stringify(allData));
+            renderWatchlist();
+            document.getElementById('watchSearch').value = "";
+        } catch(e) {
+            allData['觀察'].push({ id: id, name: id });
+            localStorage.setItem('myStocksV22_Final', JSON.stringify(allData));
+            renderWatchlist();
+        }
+    }
+
+    function renderWatchlist() {
+        const container = document.getElementById('watchlistContent');
+        container.innerHTML = '';
+        allData['觀察'].forEach((s, idx) => {
+            const div = document.createElement('div');
+            div.style = "display:flex; justify-content:space-between; margin-bottom:5px; background:#fff; padding:8px; border-radius:8px; border:1px solid #eee;";
+            div.innerHTML = `<span onclick="openM('${s.id}', '${s.name}')" style="cursor:pointer; font-weight:700; color:var(--accent-long);">${s.name} (${s.id})</span>
+                             <button onclick="removeWatch(${idx})" style="border:none; background:none; cursor:pointer; color:#ccc;">✕</button>`;
+            container.appendChild(div);
+        });
+    }
+
+    function removeWatch(idx) {
+        allData['觀察'].splice(idx, 1);
+        localStorage.setItem('myStocksV22_Final', JSON.stringify(allData));
+        renderWatchlist();
+    }
+
+    async function openM(id, name) {
+        curStockId = id;
+        document.getElementById('mTitle').innerText = `${name} (${id})`;
+        document.getElementById('simPrice').value = "";
+        document.getElementById('simReturn').innerText = "";
+        document.getElementById('crashPrice').innerText = "";
+        document.getElementById('modalOverlay').style.display = 'block';
+        document.getElementById('chartModal').style.display = 'block';
+        const start_date = "2021-01-01";
+        try {
+            const pResp = await fetch(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${id}&start_date=${start_date}&token=${API_TOKEN}`);
+            const pJson = await pResp.json();
+            fullHistory = pJson.data;
+            const latest = fullHistory[fullHistory.length - 1];
+            document.getElementById('livePrice').innerText = latest.close;
+            document.getElementById('liveChange').innerText = (latest.close - fullHistory[fullHistory.length-2].close).toFixed(2);
+            
+            const dResp = await fetch(`https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id=${id}&token=${API_TOKEN}`);
+            const dJson = await dResp.json();
+            if(dJson.data.length > 0) {
+                const lY = dJson.data[dJson.data.length - 1].year;
+                curDivValue = dJson.data.filter(d => d.year === lY).reduce((a, c) => a + (c.CashDividend || 0), 0);
+                document.getElementById('liveYield').innerText = ((curDivValue / latest.close) * 100).toFixed(2) + "%";
+            } else { document.getElementById('liveYield').innerText = "0%"; curDivValue = 0; }
+            updateRange('5y', document.querySelector('button[onclick*="5y"]'));
+        } catch(e) {}
+    }
+
+    function updateRange(range, btn) {
+        document.querySelectorAll('#timeTabBar .tab').forEach(b => b.classList.remove('active-long'));
+        btn.classList.add('active-long');
+        let days = { '1m':30, '3m':90, '6m':180, '1y':365, '3y':1095, '5y':1825 }[range];
+        const displayData = fullHistory.slice(-days);
+        const prices = displayData.map(i => i.close);
+        document.getElementById('rAvg').innerText = (prices.reduce((a,b)=>a+b,0) / prices.length).toFixed(2);
+        renderChart(displayData);
+        runSim();
+    }
+
+    function renderChart(data) {
+        const ctx = document.getElementById('mChart').getContext('2d');
+        const simP = parseFloat(document.getElementById('simPrice').value) || 0;
+        const liveP = parseFloat(document.getElementById('livePrice').innerText) || 0;
+        const drop = parseFloat(document.getElementById('simDrop').value) || 20;
+        const crashP = liveP * (1 - drop/100);
+
+        if(mChart) mChart.destroy();
+        mChart = new Chart(ctx, {
+            type: 'line',
+            data: { 
+                labels: data.map(i=>i.date), 
+                datasets: [
+                    { label: '股價', data: data.map(i=>i.close), borderColor: '#6c5ce7', pointRadius: 0, fill: true, backgroundColor: 'rgba(108, 92, 231, 0.05)' },
+                    { label: '模擬買入', data: new Array(data.length).fill(simP), borderColor: '#54a0ff', borderDash: [5, 5], pointRadius: 0 },
+                    { label: '災後預估', data: new Array(data.length).fill(crashP), borderColor: '#d63031', borderDash: [5, 5], pointRadius: 0 }
+                ] 
+            },
+            options: { responsive: true, maintainAspectRatio: false, animation: false }
+        });
+    }
+
+    function runSim() {
+        const liveP = parseFloat(document.getElementById('livePrice').innerText);
+        const simP = parseFloat(document.getElementById('simPrice').value) || 0;
+        const drop = parseFloat(document.getElementById('simDrop').value) || 20;
+        if(simP > 0) document.getElementById('simReturn').innerText = `(${((liveP-simP)/simP*100).toFixed(2)}%)`;
+        document.getElementById('crashPrice').innerText = (liveP * (1 - drop/100)).toFixed(2);
+        
+        let days = { '1m':30, '3m':90, '6m':180, '1y':365, '3y':1095, '5y':1825 }[document.querySelector('#timeTabBar .active-long').innerText.toLowerCase()] || 1825;
+        renderChart(fullHistory.slice(-days));
+    }
+
+    function switchAcc(n, b) {
+        currentAcc = n;
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active-long', 'active-short'));
+        b.classList.add(n === '長線' ? 'active-long' : 'active-short');
+        renderUI();
+    }
+
+    function editFull(acc, idx) {
+        const s = allData[acc][idx];
+        const nQ = prompt(`修改股數：`, s.qty);
+        if(nQ === null) return;
+        const tA = confirm(`更換帳戶？`) ? (acc === '長線' ? '短線' : '長線') : acc;
+        if(tA !== acc) { allData[acc].splice(idx, 1); allData[tA].push({...s, qty: nQ}); }
+        else { allData[acc][idx].qty = nQ; }
+        localStorage.setItem('myStocksV22_Final', JSON.stringify(allData));
+        renderUI();
+    }
+
+    function closeModal() { document.getElementById('modalOverlay').style.display = 'none'; document.getElementById('chartModal').style.display = 'none'; }
+    function runGlobalStress() {
+        const p = parseFloat(document.getElementById('stressPercent').value) / 100;
+        let tM = 0; ['長線','短線'].forEach(a => allData[a].forEach(s => tM += parseFloat(s.marketVal) || 0));
+        document.getElementById('stressResult').style.display = 'block';
+        document.getElementById('resVal').innerText = "NT$ " + Math.floor(tM * (1-p)).toLocaleString();
+    }
+    renderWatchlist();
+    renderUI();
+</script>
+</body>
+</html>
